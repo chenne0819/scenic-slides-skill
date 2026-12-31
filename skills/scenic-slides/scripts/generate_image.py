@@ -342,6 +342,8 @@ def main() -> int:
     args = parser.parse_args()
     args.warning = None
 
+    if args.provider not in PROVIDERS:
+        parser.error(f"SCENIC_SLIDES_IMAGE_PROVIDER must be one of: {', '.join(PROVIDERS)}")
     if args.list:
         ready = {"codex": codex_status()}
         for name in KEY_VARIABLES:
@@ -356,8 +358,6 @@ def main() -> int:
         return 0
     if Image is None:
         parser.error("Pillow is missing from this Python. Use one that has it, or: python -m pip install Pillow")
-    if args.provider not in PROVIDERS:
-        parser.error(f"SCENIC_SLIDES_IMAGE_PROVIDER must be one of: {', '.join(PROVIDERS)}")
     if not args.prompt_file or not args.out:
         parser.error("--prompt-file and --out are required")
     if args.out.suffix.lower() != ".png":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 try:
@@ -60,7 +61,12 @@ def main() -> int:
     parser.add_argument("paths", nargs="+", type=Path, help="PNG/WebP or other single-frame raster icons")
     args = parser.parse_args()
     results = [inspect_icon(path) for path in args.paths]
-    print(json.dumps(results, ensure_ascii=False, indent=2))
+    text = json.dumps(results, ensure_ascii=False, indent=2)
+    try:
+        text.encode(sys.stdout.encoding or "utf-8")
+    except UnicodeEncodeError:  # for example a cp950 console and a file name it can't show
+        text = json.dumps(results, indent=2)
+    print(text)
     return 1 if any(result["status"] == "FAIL" for result in results) else 0
 
 

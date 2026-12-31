@@ -17,10 +17,10 @@ Check what the presentation app actually renders. Code that ran, a shape count o
 
 ## Read-only alpha check
 
-Run from this skill folder (or replace `scripts/` with this skill's full path):
+Run from the project folder; `<skill>` stands for the full path of this skill's folder:
 
 ```sh
-python scripts/check_icon_alpha.py path/to/icon.png path/to/other.webp
+python "<skill>/scripts/check_icon_alpha.py" path/to/icon.png path/to/other.webp
 ```
 
 It requires Pillow. The script only reads images: it doesn't remove backgrounds, overwrite files or create new images.
@@ -34,21 +34,23 @@ Without Pillow, use an existing tool that reads alpha and do the same visual che
 
 ## Read-only layout check
 
-After each preview export, run from this skill folder (or replace `scripts/` with this skill's full path):
+After each preview export, run from the project folder; `<skill>` stands for the full path of this skill's folder:
 
 ```sh
-python scripts/check_layout.py path/to/deck.pptx
+python "<skill>/scripts/check_layout.py" path/to/deck.pptx
 ```
 
 It requires python-pptx; with Pillow it estimates text width from the actual fonts (including Office cloud fonts such as Aptos), reads each icon's transparent extent and samples the background behind each text box. The script only reads the deck: it doesn't modify or save it.
 
-- `issue`: possible overflow, overlapping text, text outside the slide, or table cells without padding. Fix these by default.
+- `issue`: possible overflow (too tall for its box, or out of the side of a filled or outlined shape), overlapping text, text outside the slide, or table cells without padding. Fix these by default.
 - `check`: text within 0.1 in of the slide edge, the visible part of an icon over text, content within 0.1 in of the footer or footnote, or boxed text touching its frame. Judge each from the preview, then fix it or write the reason for keeping it.
-- `text_contrast` (a `check`): with any panels composited, the text colour against the worst 10% of the background behind it falls below 3:1, or below 4.5:1 where at least 12% of that area is busy detail. Move the text to a calmer area or give it a panel; when it is one item of a list, treat the whole list alike. Slide numbers are not checked.
+- `text_wider_than_box` (a `check`): a line in a text box that doesn't wrap runs well past the box's side. Widen the box, turn wrapping on or shorten the text, so that alignment and spacing follow the real text.
+- `text_contrast` (a `check`): with the slide background, pictures and any panels composited, the text colour against the worst 10% of the background behind it falls below 3:1, or below 4.5:1 where at least 12% of that area is busy detail. Move the text to a calmer area or give it a panel; when it is one item of a list, treat the whole list alike. Slide numbers are not checked, and neither is text in tables and charts. The output's `contrast_not_checked` lists slides where the script noticed that it couldn't judge some text, such as text over a gradient or a recoloured picture; judge the contrast there from the preview. The list is a help, not a guarantee: text that belongs to the layout or sits in a rotated group, and some inherited styles and effects, can go unnoticed, so look at every slide.
 - `partial_panel_group` (a `check`): three or more blocks with the same left edge and font size, stacked like list items, where only some sit on a reading panel. Put a matching band behind every item, one panel behind the whole group, or move the group so none needs one. If the blocks are not one list (for example a lead line above a list), say so in the delivery notes.
 - `uneven_panel_bands` (a `check`): the bands behind one aligned group differ by more than 0.1 in at their left or right edge. Give them one shared left and right edge.
 - `list_as_table` (a `check`): a native table of two to five items and at most three columns, with sentences in its cells. Set the items as rows (icon, the name as a heading in its colour, the detail beneath, an owner or date as a small label) with no header row, or say in the delivery notes why viewers must read it across and down.
 - `default_table_style` (a `check`): a native table that keeps a built-in style's header-row or banded-row formatting, or has a dark filled header row. Switch to the No Style, No Grid style, with a small coloured header over one thin rule and thin horizontal rules between rows.
+- `slide_not_checked` (an `issue`): the script failed on that slide, so none of these checks ran on it. Inspect it by eye.
 - `NO_GEOMETRY_FINDINGS_VISUAL_REVIEW_REQUIRED`: there are no findings, which doesn't mean the layout passed. Subjects over text, alignment and narrative still need visual review, and the contrast check samples only the rectangle behind each text box.
 - Text size is estimated from the font, not actually rendered. The output's `fonts_substituted` lists fonts whose files weren't found and were estimated with a substitute; results for that text are less accurate.
 

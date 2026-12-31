@@ -2,7 +2,9 @@
 
 For image tools without a transparent-background option: generate the icon on one flat
 colour that the icon doesn't use, then run this. It writes a new file, changes only the
-background and the pixels blended with it, and refuses white, grey, black or uneven backgrounds.
+background and the pixels blended with it, and refuses white, grey or black backgrounds and
+ones that are uneven along the image's edge. Look at the result: patches of another shade
+further in are kept, because they could be part of the symbol.
 """
 
 from __future__ import annotations

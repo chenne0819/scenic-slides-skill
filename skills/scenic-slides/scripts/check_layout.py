@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import colorsys
 import io
 import json
 import math
@@ -15,7 +16,7 @@ from pathlib import Path
 try:
     from lxml import etree
     from pptx import Presentation
-    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
     from pptx.enum.text import PP_ALIGN
     from pptx.opc.constants import RELATIONSHIP_TYPE as RT
     from pptx.oxml.ns import qn
@@ -24,9 +25,9 @@ except ImportError:
     raise SystemExit("python-pptx is required for this read-only check: python -m pip install python-pptx")
 
 try:
-    from PIL import Image, ImageFilter, ImageFont
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 except ImportError:
-    Image = ImageFilter = ImageFont = None
+    Image = ImageChops = ImageDraw = ImageFilter = ImageFont = None
 
 EMU_PER_PT = 12700
 PT_PER_IN = 72
@@ -36,6 +37,7 @@ DEFAULT_SIZE = 18.0
 EDGE_MARGIN = 0.1 * PT_PER_IN
 MIN_CELL_LR = 0.04 * PT_PER_IN
 MIN_CELL_TB = 0.02 * PT_PER_IN
+SPILL = 0.08  # a line this much wider than its box is wider than estimation error explains
 TOUCH = 2.0  # overlaps smaller than this many points are treated as touching
 FOOTER_ZONE = 0.88  # small text starting in the bottom 12% of the slide is a footer or footnote
 FOOTER_SIZE = 14.0
@@ -55,6 +57,10 @@ BAND_ALIGN = 0.1 * PT_PER_IN  # one band per item: the bands share left and righ
 LIST_TABLE_ROWS = 5  # a table of at most this many items with a sentence each reads as a list, not a grid
 PROSE_WORDS = 5  # a cell of this many words (or twice as many CJK characters) holds a sentence, not a value
 PLAIN_TABLE_STYLES = {"{2D5ABB26-0587-4C30-8999-92F81FD0307C}", "{5940675A-B579-460E-94D1-54222C63F5DA}"}  # No Style, No Grid / Table Grid
+FILL_TAGS = {qn(f"a:{name}") for name in ("noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill")}
+BOX_SHAPES = {None, "rect", "roundRect", "round1Rect", "round2SameRect", "round2DiagRect", "flowChartProcess",
+              "flowChartAlternateProcess"}  # drawn as their box; ellipses are drawn exactly, other outlines aren't known
+ROUND_SHAPES = {"ellipse", "flowChartConnector"}
 DARK_HEADER = 0.2  # a first-row fill darker than this luminance is a heavy header bar
 
 CLOUD_FONT_DIR = Path.home() / "AppData/Local/Microsoft/FontCache/4/CloudFonts"  # Office cloud fonts such as Aptos
@@ -150,6 +156,7 @@ class Item:
     size: float = 0.0
     detail: str = ""
     panel: int | None = None  # index of the reading panel behind the text, if any
+    spill: float = 0.0  # points by which a non-wrapping line runs past the side of its box
 
 
 def group_transform(shape, outer):
@@ -168,6 +175,9 @@ def group_transform(shape, outer):
 
 def iter_shapes(shapes, transform=(1.0, 1.0, 0.0, 0.0)):
     for shape in shapes:
+        properties = shape._element.find("./*/" + qn("p:cNvPr"))
+        if properties is not None and properties.get("hidden") in ("1", "true"):
+            continue
         if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
             yield from iter_shapes(shape.shapes, group_transform(shape, transform))
         else:
@@ -181,6 +191,12 @@ def shape_box(shape, transform):
     x0, y0 = shape.left * sx + tx, shape.top * sy + ty
     return (x0 / EMU_PER_PT, y0 / EMU_PER_PT,
             (x0 + shape.width * sx) / EMU_PER_PT, (y0 + shape.height * sy) / EMU_PER_PT)
+
+
+def percent(value) -> float:
+    """A DrawingML percentage, written as 50000 or as "50%"."""
+    text = str(value)
+    return float(text[:-1]) / 100 if text.endswith("%") else int(text) / 100000
 
 
 def run_style(r_pr, defaults):
@@ -252,7 +268,7 @@ def text_item(shape, box) -> Item | None:
         return None
     body = shape.text_frame._txBody
     body_pr = body.find(qn("a:bodyPr"))
-    if body_pr.get("vert") not in (None, "horz") or shape.rotation:
+    if body_pr.get("vert") not in (None, "horz") or shape.rotation or int(body_pr.get("rot", 0)):
         return None
     ins = [int(body_pr.get(k, d)) / EMU_PER_PT for k, d in
            (("lIns", 91440), ("tIns", 45720), ("rIns", 91440), ("bIns", 45720))]
@@ -260,8 +276,8 @@ def text_item(shape, box) -> Item | None:
     scale, spacing_cut = 1.0, 0.0
     norm = body_pr.find(qn("a:normAutofit"))
     if norm is not None:
-        scale = int(norm.get("fontScale", 100000)) / 100000
-        spacing_cut = int(norm.get("lnSpcReduction", 0)) / 100000
+        scale = percent(norm.get("fontScale", 100000))
+        spacing_cut = percent(norm.get("lnSpcReduction", 0))
     x0, y0, x1, y1 = box
     avail_w = max(x1 - x0 - ins[0] - ins[2], 1.0)
     avail_h = y1 - y0 - ins[1] - ins[3]
@@ -299,7 +315,9 @@ def text_item(shape, box) -> Item | None:
         overflow = f"estimated text height {height / PT_PER_IN:.2f} in > available {max(avail_h, 0) / PT_PER_IN:.2f} in"
     elif body_pr.find(qn("a:spAutoFit")) is not None and height > avail_h + 0.3 * LINE_HEIGHT * size_max:
         overflow = f"auto-fit box is shorter than its text ({height / PT_PER_IN:.2f} in > {max(avail_h, 0) / PT_PER_IN:.2f} in); re-render to confirm"
-    return Item("text", shape.name, box, (left, top, right, top + height), size_max, overflow)
+    spill = max(x0 - left, right - x1)
+    spill = spill if not wrap and spill > max(TOUCH, SPILL * (right - left)) else 0.0
+    return Item("text", shape.name, box, (left, top, right, top + height), size_max, overflow, spill=spill)
 
 
 def picture_ink(shape, box):
@@ -358,42 +376,96 @@ def theme_colours(slide) -> dict:
         value = entry[0].get("val") if entry[0].tag == qn("a:srgbClr") else entry[0].get("lastClr")
         if value:
             colours[entry.tag.split("}")[1]] = value
+    for name in ("fillStyleLst", "bgFillStyleLst"):  # does the first theme fill simply use the colour it is given?
+        styles = root.find(".//" + qn(f"a:{name}"))
+        plain = styles[0].find(qn("a:schemeClr")) if styles is not None and len(styles) and styles[0].tag == qn("a:solidFill") else None
+        colours[name] = plain is not None and plain.get("val") == "phClr" and not len(plain)
+    layout = slide.slide_layout
+    mapping = next((found for found in (
+        slide._element.find(".//" + qn("a:overrideClrMapping")), layout._element.find(".//" + qn("a:overrideClrMapping")),
+        layout.slide_master._element.find(qn("p:clrMap"))) if found is not None), None)
     for alias, name in (("tx1", "dk1"), ("bg1", "lt1"), ("tx2", "dk2"), ("bg2", "lt2")):
+        name = mapping.get(alias, name) if mapping is not None else name  # dark themes swap these
         if name in colours:
             colours[alias] = colours[name]
     return colours
 
 
-def solid_fill(parent, theme):
-    """(r, g, b, opacity) of a solidFill under parent, or None."""
-    fill = parent.find(qn("a:solidFill")) if parent is not None else None
-    if fill is None or not len(fill):
-        return None
-    colour = fill[0]
+def colour_value(colour, theme):
+    """(r, g, b, opacity) of a DrawingML colour element, or None."""
     value = colour.get("val") if colour.tag == qn("a:srgbClr") else theme.get(colour.get("val"), colour.get("lastClr"))
     if not value or len(value) != 6:
         return None
+    if colour.find(qn("a:alphaMod")) is not None or colour.find(qn("a:alphaOff")) is not None:
+        return None  # opacity relative to another colour
     alpha = colour.find(qn("a:alpha"))
-    return (*(int(value[i:i + 2], 16) for i in (0, 2, 4)), int(alpha.get("val")) / 100000 if alpha is not None else 1.0)
+    rgb = [int(value[i:i + 2], 16) for i in (0, 2, 4)]
+    mod, off = colour.find(qn("a:lumMod")), colour.find(qn("a:lumOff"))
+    if mod is not None or off is not None:  # "Text 1, lighter 35%" and the like
+        h, l, s = colorsys.rgb_to_hls(*(c / 255 for c in rgb))
+        l = l * (percent(mod.get("val")) if mod is not None else 1) + (percent(off.get("val")) if off is not None else 0)
+        rgb = [round(255 * c) for c in colorsys.hls_to_rgb(h, min(max(l, 0), 1), s)]
+    return (*rgb, percent(alpha.get("val")) if alpha is not None else 1.0)
 
 
-def text_colour(shape, theme):
-    """Colour of the first visible run, following run, paragraph and frame defaults; theme text colour otherwise."""
-    lvl1 = shape.text_frame._txBody.find(qn("a:lstStyle"))
-    lvl1 = lvl1.find(qn("a:lvl1pPr")) if lvl1 is not None else None
+def solid_fill(parent, theme):
+    """(r, g, b, opacity) of a solidFill under parent, or None."""
+    fill = parent.find(qn("a:solidFill")) if parent is not None else None
+    return colour_value(fill[0], theme) if fill is not None and len(fill) else None
+
+
+def placeholder_bases(shape):
+    """The layout and master placeholders a placeholder inherits from, nearest first."""
+    bases = []
+    while len(bases) < 2:
+        try:
+            shape = shape._base_placeholder
+        except (AttributeError, KeyError):  # not a placeholder, or a kind python-pptx can't look up
+            break
+        if shape is None:
+            break
+        bases.append(shape)
+    return bases
+
+
+def inherited_text_styles(shape, slide):
+    """List styles that a placeholder's text inherits from, nearest first."""
+    if not shape.is_placeholder:
+        return []
+    kind = shape.placeholder_format.type
+    name = "p:titleStyle" if kind in (PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE) else \
+        "p:otherStyle" if kind in (PP_PLACEHOLDER.DATE, PP_PLACEHOLDER.FOOTER, PP_PLACEHOLDER.SLIDE_NUMBER) else "p:bodyStyle"
+    return [base._element.find(".//" + qn("a:lstStyle")) for base in placeholder_bases(shape)] + [
+        slide.slide_layout.slide_master._element.find(qn("p:txStyles") + "/" + qn(name))]
+
+
+def text_colours(shape, slide, theme):
+    """The distinct colours of the visible text, or None if one can't be told (gradient, see-through or highlighted text)."""
+    styles = [shape.text_frame._txBody.find(qn("a:lstStyle")), *inherited_text_styles(shape, slide)]
+    font = shape._element.find(qn("p:style") + "/" + qn("a:fontRef"))
+    base = colour_value(font[0], theme) if font is not None and len(font) else None
+    if base is None:
+        value = theme.get("tx1", "000000")
+        base = (*(int(value[i:i + 2], 16) for i in (0, 2, 4)), 1.0)
+    colours = []
     for paragraph in shape.text_frame.paragraphs:
         p_pr = paragraph._p.find(qn("a:pPr"))
-        for run in paragraph._p.findall(qn("a:r")):
-            if not (run.findtext(qn("a:t")) or "").strip():
+        level = qn(f"a:lvl{int(p_pr.get('lvl', 0)) + 1 if p_pr is not None else 1}pPr")
+        defaults = [p_pr.find(qn("a:defRPr")) if p_pr is not None else None]
+        defaults += [style.find(level + "/" + qn("a:defRPr")) if style is not None else None for style in styles]
+        for run in paragraph._p:
+            if run.tag not in (qn("a:r"), qn("a:fld")) or not (run.findtext(qn("a:t")) or "").strip():
                 continue
-            for source in (run.find(qn("a:rPr")), p_pr.find(qn("a:defRPr")) if p_pr is not None else None,
-                           lvl1.find(qn("a:defRPr")) if lvl1 is not None else None):
-                colour = solid_fill(source, theme)
-                if colour:
-                    return colour[:3]
-            break
-    value = theme.get("tx1", "000000")
-    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
+            if run.find(qn("a:rPr") + "/" + qn("a:highlight")) is not None:
+                return None  # the highlight, not the slide, is behind this run
+            source = next((s for s in (run.find(qn("a:rPr")), *defaults)
+                           if s is not None and any(child.tag in FILL_TAGS for child in s)), None)
+            colour = solid_fill(source, theme) if source is not None else base
+            if colour is None or colour[3] < 0.99:
+                return None
+            if colour[:3] not in colours:
+                colours.append(colour[:3])
+    return colours or None
 
 
 def luminance(rgb) -> float:
@@ -405,58 +477,167 @@ def luminance(rgb) -> float:
     return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
 
 
-GRAY_LUMINANCE = [luminance((v, v, v)) for v in range(256)]
+LINEAR = [luminance((v, v, v)) for v in range(256)]
+LUMINANCE_TABLES = {gain: [[min(255, round(255 * gain * weight * v)) for v in LINEAR] for weight in (0.2126, 0.7152, 0.0722)]
+                    for gain in (1, 8)}  # the finer scale keeps dark backgrounds accurate
 
 
-def background_canvas(shape, box, slide_w, slide_h):
-    """The full-slide picture drawn onto a slide-sized canvas, honouring its crop."""
-    try:
-        with Image.open(io.BytesIO(shape.image.blob)) as image:
-            picture = image.convert("RGB")
-    except Exception:
-        return None
-    w, h = picture.size
-    picture = picture.crop((round(shape.crop_left * w), round(shape.crop_top * h),
-                            round((1 - shape.crop_right) * w), round((1 - shape.crop_bottom) * h)))
-    canvas = Image.new("RGB", (round(slide_w * BG_SCALE), round(slide_h * BG_SCALE)), "white")
-    x0, y0, x1, y1 = (round(v * BG_SCALE) for v in box)
-    canvas.paste(picture.resize((max(x1 - x0, 1), max(y1 - y0, 1))), (x0, y0))
-    return canvas
+def worst_luminance(region, from_dark: bool) -> float:
+    """Luminance that DARK_SHARE of an RGB region is darker than (from_dark) or lighter than."""
+    for gain in (8, 1):
+        parts = [band.point(table) for band, table in zip(region.split(), LUMINANCE_TABLES[gain])]
+        histogram = ImageChops.add(ImageChops.add(parts[0], parts[1]), parts[2]).histogram()
+        seen = 0
+        for level in range(256) if from_dark else range(255, -1, -1):
+            seen += histogram[level]
+            if seen >= DARK_SHARE * region.width * region.height:
+                break
+        if level < 255:
+            break
+    return level / (255 * gain)
 
 
-def blend_panel(canvas, box, fill):
-    """Composite a filled shape (a reading panel or a boxed label) over the canvas."""
-    r, g, b, opacity = fill
-    x0, y0, x1, y1 = (round(v * BG_SCALE) for v in box)
-    x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, canvas.width), min(y1, canvas.height)
-    if x1 <= x0 or y1 <= y0:
-        return
-    region = canvas.crop((x0, y0, x1, y1))
-    canvas.paste(Image.blend(region, Image.new("RGB", region.size, (r, g, b)), opacity), (x0, y0))
+class Backdrop:
+    """What lies behind the next shape, drawn at slide size, and where that isn't known."""
+
+    def __init__(self, slide_w, slide_h):
+        size = (round(slide_w * BG_SCALE), round(slide_h * BG_SCALE))
+        self.canvas = Image.new("RGB", size, "white")
+        self.unknown = Image.new("L", size, 255)  # 255 where something is drawn that this check can't reproduce
+
+    def area(self, box):
+        x0, y0, x1, y1 = (round(v * BG_SCALE) for v in box)
+        return max(x0, 0), max(y0, 0), min(x1, self.canvas.width), min(y1, self.canvas.height)
+
+    def fill(self, box, colour, ellipse=False):
+        """Composite a filled shape (a reading panel or a boxed label); None marks a fill that can't be reproduced."""
+        area = tuple(round(v * BG_SCALE) for v in box)
+        size = area[2] - area[0], area[3] - area[1]
+        if min(size) <= 0:
+            return
+        mask = Image.new("L", size, 0 if ellipse else 255)
+        if ellipse:
+            ImageDraw.Draw(mask).ellipse((0, 0, size[0] - 1, size[1] - 1), fill=255)
+        if colour is None:
+            self.unknown.paste(255, area, mask)
+            return
+        self.canvas.paste(colour[:3], area, mask.point(lambda value: round(value * colour[3])))
+        if colour[3] >= 0.99:
+            self.unknown.paste(0, area, mask)
+
+    def picture(self, box, blob, crop):
+        """Draw a picture, honouring its crop (left, top, right, bottom) and transparency."""
+        x0, y0, x1, y1 = (round(v * BG_SCALE) for v in box)
+        try:
+            with Image.open(io.BytesIO(blob)) as image:
+                w, h = image.size
+                area = round(crop[0] * w), round(crop[1] * h), round((1 - crop[2]) * w), round((1 - crop[3]) * h)
+                picture = image.convert("RGBA").crop(area).resize((max(x1 - x0, 1), max(y1 - y0, 1)))
+        except Exception:
+            self.fill(box, None)
+            return
+        alpha = picture.getchannel("A")
+        self.canvas.paste(picture.convert("RGB"), (x0, y0), alpha)
+        self.unknown.paste(0, (x0, y0), alpha.point(lambda value: 255 if value >= 250 else 0))
+
+    def shape(self, shape, box, theme):
+        """Draw a picture or a filled shape; text, lines, tables and charts leave the backdrop as it is."""
+        element = shape._element
+        if element.find(qn("p:spPr")) is None or element.tag == qn("p:cxnSp"):
+            return
+        picture = element.find(qn("p:blipFill") + "/" + qn("a:blip")) if element.tag == qn("p:pic") else None
+        colour = None
+        if picture is None:
+            for source in (shape, *placeholder_bases(shape)):  # a placeholder can inherit its fill
+                properties = source._element.find(qn("p:spPr"))
+                own = next((child.tag for child in properties if child.tag in FILL_TAGS), None) if properties is not None else None
+                if own is not None:
+                    break
+            style = element.find(qn("p:style") + "/" + qn("a:fillRef"))
+            if own == qn("a:noFill") or own is None and (style is None or style.get("idx") == "0"):
+                return
+            if own is not None:
+                colour = solid_fill(properties, theme)
+            elif style.get("idx") == "1" and len(style) and theme.get("fillStyleLst"):
+                colour = colour_value(style[0], theme)
+        outline = element.find(qn("p:spPr") + "/" + qn("a:prstGeom"))
+        outline = outline.get("prst") if outline is not None else None
+        known = outline in BOX_SHAPES or outline in ROUND_SHAPES and picture is None
+        if shape.rotation % 180:  # it can reach outside its box
+            reach, x, y = math.hypot(box[2] - box[0], box[3] - box[1]) / 2, (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            self.fill((x - reach, y - reach, x + reach, y + reach), None)
+        elif not known or element.find(qn("p:spPr") + "/" + qn("a:custGeom")) is not None:
+            self.fill(box, None)
+        elif picture is None:
+            self.fill(box, colour, ellipse=outline in ROUND_SHAPES)
+        elif changed_picture(picture):
+            self.fill(box, None)
+        else:
+            try:
+                self.picture(box, shape.image.blob, (shape.crop_left, shape.crop_top, shape.crop_right, shape.crop_bottom))
+            except Exception:  # a linked picture
+                self.fill(box, None)
 
 
-def background_behind(canvas, ink, colour):
-    """(contrast, busy %) for text over the canvas.
+def changed_picture(blip) -> bool:
+    """Whether PowerPoint shows the picture differently from its file: see-through, recoloured, brighter and so on."""
+    return any(child.tag != qn("a:extLst") for child in blip)
+
+
+def sides(rect):
+    """Left, top, right and bottom of a srcRect or fillRect as fractions."""
+    return [percent(rect.get(k, 0)) if rect is not None else 0.0 for k in "ltrb"]
+
+
+def slide_backdrop(slide, theme, slide_w, slide_h):
+    """The slide's own background, then the pictures and shapes its master and layout put behind the slide."""
+    backdrop, whole = Backdrop(slide_w, slide_h), (0, 0, slide_w, slide_h)
+    layout = slide.slide_layout
+    master = layout.slide_master
+    for source in (slide, layout, master):
+        background = source._element.cSld.find(qn("p:bg"))
+        if background is None:
+            continue
+        properties, reference = background.find(qn("p:bgPr")), background.find(qn("p:bgRef"))
+        picture = properties.find(qn("a:blipFill")) if properties is not None else None
+        blip = picture.find(qn("a:blip")) if picture is not None else None
+        if blip is not None and picture.find(qn("a:tile")) is None and not changed_picture(blip):
+            left, top, right, bottom = sides(picture.find(qn("a:stretch") + "/" + qn("a:fillRect")))
+            try:
+                backdrop.picture((left * slide_w, top * slide_h, (1 - right) * slide_w, (1 - bottom) * slide_h),
+                                 source.part.related_part(blip.get(qn("r:embed"))).blob, sides(picture.find(qn("a:srcRect"))))
+            except Exception:
+                pass  # stays unknown
+        else:
+            colour = solid_fill(properties, theme)
+            if reference is not None and reference.get("idx") == "1001" and len(reference) and theme.get("bgFillStyleLst"):
+                colour = colour_value(reference[0], theme)
+            backdrop.fill(whole, (*colour[:3], 1.0) if colour else None)
+        break
+    if slide._element.get("showMasterSp") not in ("0", "false"):
+        hidden = layout._element.get("showMasterSp") in ("0", "false")
+        for source in (layout,) if hidden else (master, layout):
+            for shape, transform in iter_shapes(source.shapes):
+                box = None if shape.is_placeholder else shape_box(shape, transform)
+                if box is not None:
+                    backdrop.shape(shape, box, theme)
+    return backdrop
+
+
+def background_behind(backdrop, ink, colour):
+    """(contrast, busy %) for text over the backdrop, or None where the backdrop isn't known.
 
     Contrast is measured against the worst DARK_SHARE of the background behind the text; busy % is the share of
     pixels on a visible edge (leaves, wood grain, skylines) after any panels have been composited."""
-    x0, y0, x1, y1 = (round(v * BG_SCALE) for v in ink)
-    x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, canvas.width), min(y1, canvas.height)
-    if x1 - x0 < 3 or y1 - y0 < 3:
+    area = backdrop.area(ink)
+    if area[2] - area[0] < 3 or area[3] - area[1] < 3 or backdrop.unknown.crop(area).getbbox():
         return None
-    region = canvas.crop((x0, y0, x1, y1)).convert("L")
-    histogram = region.histogram()
-    total, text_lum = sum(histogram), luminance(colour)
-    levels = range(256) if text_lum < 0.18 else range(255, -1, -1)  # dark text fears dark detail, light text fears light
-    seen, contrast = 0, None
-    for level in levels:
-        seen += histogram[level]
-        if seen >= DARK_SHARE * total:
-            bg_lum = GRAY_LUMINANCE[level]
-            contrast = (max(bg_lum, text_lum) + 0.05) / (min(bg_lum, text_lum) + 0.05)
-            break
-    edges = region.filter(ImageFilter.FIND_EDGES).histogram()
-    busy = 100 * sum(edges[EDGE_LEVEL:]) / total
+    region = backdrop.canvas.crop(area)
+    text_lum = luminance(colour)
+    bg_lum = worst_luminance(region, from_dark=text_lum < 0.18)  # dark text fears dark detail, light text fears light
+    contrast = (max(bg_lum, text_lum) + 0.05) / (min(bg_lum, text_lum) + 0.05)
+    edges = region.convert("L").filter(ImageFilter.FIND_EDGES).histogram()
+    busy = 100 * sum(edges[EDGE_LEVEL:]) / sum(edges)
     return contrast, busy
 
 
@@ -504,24 +685,35 @@ def table_findings(table, theme):
             "header in a muted or semantic colour over one thin rule, and thin horizontal rules between rows")
 
 
+def is_slide_number(shape, item, slide_h) -> bool:
+    """A page number in the top or bottom strip of the slide, not a figure such as 42 in the middle of it."""
+    if not PAGE_NUMBER.match(shape.text_frame.text):
+        return False
+    return shape._element.find(".//" + qn("a:fld") + "[@type='slidenum']") is not None \
+        or item.ink[1] >= FOOTER_ZONE * slide_h or item.ink[3] <= (1 - FOOTER_ZONE) * slide_h
+
+
 def check_slide(slide, number, slide_w, slide_h):
+    """(findings, whether the contrast of every text block could be checked)"""
     findings, items, panels, listed = [], [], [], []  # panels: (name, box) of filled shapes, back to front
 
     def add(level, check, names, detail):
         findings.append({"slide": number, "level": level, "check": check, "shapes": names, "detail": detail})
 
     theme = theme_colours(slide)
-    canvas = None  # what lies behind the next shape: the background plus panels drawn so far
+    backdrop = slide_backdrop(slide, theme, slide_w, slide_h) if Image is not None else None
+    contrast_checked = True
     for shape, transform in iter_shapes(slide.shapes):
         box = shape_box(shape, transform)
+        words = shape.has_text_frame and shape.text_frame.text.strip()
         if box is None:
+            contrast_checked = contrast_checked and not words
             continue
         if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
-            area = (box[2] - box[0]) * (box[3] - box[1])
-            if area < 0.9 * slide_w * slide_h:
+            if (box[2] - box[0]) * (box[3] - box[1]) < 0.9 * slide_w * slide_h:
                 items.append(Item("picture", shape.name, box, picture_ink(shape, box)))
-            elif Image is not None:
-                canvas = background_canvas(shape, box, slide_w, slide_h)
+            if backdrop is not None:
+                backdrop.shape(shape, box, theme)
             continue
         if getattr(shape, "has_table", False) and shape.has_table:
             items.append(Item("block", shape.name, box, box))
@@ -539,12 +731,13 @@ def check_slide(slide, number, slide_w, slide_h):
             items.append(Item("block", shape.name, box, box))
             continue
         fill = solid_fill(shape._element.find(qn("p:spPr")), theme)
-        if canvas is not None and fill:
-            blend_panel(canvas, box, fill)
+        if backdrop is not None:
+            backdrop.shape(shape, box, theme)
         if fill and fill[3] >= PANEL_OPACITY and (box[2] - box[0]) * (box[3] - box[1]) < PANEL_MAX_SHARE * slide_w * slide_h:
             panels.append((shape.name, box))
         item = text_item(shape, box)
         if item is None:
+            contrast_checked = contrast_checked and not words  # rotated or vertical text isn't measured
             continue
         items.append(item)
         cx, cy = (item.ink[0] + item.ink[2]) / 2, (item.ink[1] + item.ink[3]) / 2
@@ -552,19 +745,31 @@ def check_slide(slide, number, slide_w, slide_h):
                            if panels[i][1][0] <= cx <= panels[i][1][2] and panels[i][1][1] <= cy <= panels[i][1][3]), None)
         if item.detail:
             add("issue", "possible_text_overflow", [shape.name], item.detail)
+        framed = has_visible_frame(shape)
+        if item.spill and framed:
+            add("issue", "possible_text_overflow", [shape.name],
+                f"a line runs about {inches(item.spill)} in past the side of its filled or outlined shape")
+        elif item.spill:
+            add("check", "text_wider_than_box", [shape.name],
+                f"a line runs about {inches(item.spill)} in past the side of its text box, which doesn't wrap; "
+                "widen the box, turn wrapping on or shorten the text")
         page_number = PAGE_NUMBER.match(shape.text_frame.text)  # the user accepts slide numbers over artwork
         if not page_number:
             listed.append(item)
-        behind = background_behind(canvas, item.ink, text_colour(shape, theme)) if canvas is not None and not page_number else None
-        if behind and behind[0] is not None:
-            contrast, busy = behind
+        if not is_slide_number(shape, item, slide_h):
+            colours = text_colours(shape, slide, theme) if backdrop is not None else None
+            behind = [background_behind(backdrop, item.ink, colour) for colour in colours or ()]
+            if not behind or None in behind:
+                contrast_checked = False
+                behind = [(math.inf, 0.0)]
+            contrast, busy = min(behind)
             if contrast < MIN_CONTRAST or (contrast < BUSY_CONTRAST and busy >= BUSY_EDGES):
                 add("check", "text_contrast", [shape.name],
                     f"contrast {contrast:.1f}:1 against the worst 10% of the background behind the text, "
                     f"{busy:.0f}% of it busy detail; move the text to a calmer area or give it a local panel "
                     "(if it is one item of a list, treat the whole list alike: see partial_panel_group)")
         side = min(item.ink[0] - box[0], box[2] - item.ink[2])
-        if has_visible_frame(shape) and side < MIN_CELL_LR:
+        if framed and side < MIN_CELL_LR and not item.spill:
             add("check", "boxed_text_padding", [shape.name],
                 f"text comes within {inches(max(side, 0))} in of its filled or outlined shape's edge")
 
@@ -624,7 +829,7 @@ def check_slide(slide, number, slide_w, slide_h):
                 label = "image_text_overlap" if other.kind == "picture" else "block_text_overlap"
                 add("check", label, [other.name, text.name],
                     f"visible area overlaps text by {inches(over_x)} x {inches(over_y)} in")
-    return findings
+    return findings, contrast_checked
 
 
 def inspect_deck(path: Path) -> dict:
@@ -636,13 +841,21 @@ def inspect_deck(path: Path) -> dict:
     slide_w, slide_h = deck.slide_width / EMU_PER_PT, deck.slide_height / EMU_PER_PT
     SUBSTITUTED.clear()
     load_font.cache_clear()
-    findings = [f for n, slide in enumerate(deck.slides, 1) for f in check_slide(slide, n, slide_w, slide_h)]
+    checked = []
+    for n, slide in enumerate(deck.slides, 1):
+        try:
+            checked.append(check_slide(slide, n, slide_w, slide_h))
+        except Exception as error:  # one unusual slide must not hide the results for the others
+            checked.append(([{"slide": n, "level": "issue", "check": "slide_not_checked", "shapes": [],
+                              "detail": f"this slide could not be checked ({type(error).__name__}: {error}); inspect it by eye"}], False))
+    findings = [finding for found, _ in checked for finding in found]
     issues = sum(f["level"] == "issue" for f in findings)
     result.update(
         status="GEOMETRY_FINDINGS_REVIEW_REQUIRED" if findings else "NO_GEOMETRY_FINDINGS_VISUAL_REVIEW_REQUIRED",
         slides=len(deck.slides), issues=issues, checks=len(findings) - issues,
         text_estimate="font metrics" if load_font("", False) else "character-width heuristic",
         fonts_substituted=sorted(SUBSTITUTED),
+        contrast_not_checked=[n for n, (_, contrast) in enumerate(checked, 1) if not contrast],  # slides to check by eye
         findings=findings,
         visual_review="Text sizes are estimated from fonts, not rendered. Confirm every finding on the exported slide image; a clean result does not replace visual review.",
     )
