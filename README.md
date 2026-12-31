@@ -1,13 +1,13 @@
 <h1 align="center">Scenic Slides</h1>
 
 <p align="center">
-  <b>An agent skill for Codex that turns an outline, rough notes or a one-line request into an editable PowerPoint deck, with a generated scene on every slide and transparent 2D icons.</b>
+  <b>An agent skill for Codex, Claude Code, Cursor, Copilot and other agents that turns an outline, rough notes or a one-line request into an editable PowerPoint deck, with a generated scene on every slide and transparent 2D icons.</b>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/license-MIT-24292f?style=flat-square" alt="MIT license" />
   <img src="https://img.shields.io/badge/Agent_Skill-SKILL.md-0891b2?style=flat-square" alt="Agent Skill" />
-  <img src="https://img.shields.io/badge/works_with-Codex-111111?style=flat-square" alt="Works with Codex" />
+  <img src="https://img.shields.io/badge/works_with-Codex_·_Claude_Code_·_Cursor_·_Copilot-111111?style=flat-square" alt="Works with Codex, Claude Code, Cursor and Copilot" />
   <img src="https://img.shields.io/badge/output-editable_.pptx-D24726?style=flat-square" alt="Editable PPTX output" />
 </p>
 
@@ -57,9 +57,18 @@ How they were made, how they were checked and their known flaws: [examples/READM
 ## Install
 
 **Requirements**
-- Codex (CLI or app) with its built-in image generation. The skill relies on it for scenes and for icons with transparent backgrounds.
+- An agent that can read files and run commands, such as Codex, Claude Code, Cursor, GitHub Copilot or Gemini CLI.
 - Python 3 with `python-pptx` and `Pillow`, for building decks and running the checks: `pip install python-pptx pillow`.
+- One way to generate images. The default is Codex; see [Image providers](#image-providers).
 - Microsoft PowerPoint is recommended for rendering previews. The examples were made on Windows 11 with PowerPoint 16, driven through COM (`pip install pywin32`).
+
+**Any agent, with the `skills` CLI**
+
+```bash
+npx skills add chenne0819/scenic-slides-skill -g
+```
+
+It asks which agents to install for. To choose them yourself, add for example `--agent codex claude-code cursor github-copilot`. Leave out `-g` to install for the current project only.
 
 **As a Codex plugin**
 
@@ -68,22 +77,44 @@ codex plugin marketplace add chenne0819/scenic-slides-skill
 codex plugin add scenic-slides@scenic-slides
 ```
 
-Start a new Codex session afterwards so the skill is loaded.
+**As a Claude Code plugin**
 
-**With the `skills` CLI**
-
-```bash
-npx skills add chenne0819/scenic-slides-skill -g --agent codex
+```text
+/plugin marketplace add chenne0819/scenic-slides-skill
+/plugin install scenic-slides@scenic-slides
 ```
 
 **Manually**
 
 ```bash
 git clone https://github.com/chenne0819/scenic-slides-skill.git
+mkdir -p ~/.agents/skills
 cp -r scenic-slides-skill/skills/scenic-slides ~/.agents/skills/
 ```
 
-To use it in one project only, copy the folder into that project's `.agents/skills/` instead.
+| Agent | All projects | One project |
+|-------|--------------|-------------|
+| Codex, Cursor, Gemini CLI, GitHub Copilot | `~/.agents/skills/` | `.agents/skills/` |
+| Claude Code | `~/.claude/skills/` | `.claude/skills/` |
+| Copilot in VS Code, if it doesn't find the skill above | `~/.copilot/skills/` | `.github/skills/` |
+
+Start a new session afterwards so the skill is loaded. To check, look for `scenic-slides` after typing `/` (`$` in Codex; `/skills list` in Gemini CLI).
+
+## Image providers
+
+The skill picks the first of these that is available:
+
+| | Used when | Cost |
+|---|-----------|------|
+| **Codex** (default) | You are in Codex, or you use another agent and the [Codex CLI](https://github.com/openai/codex) is installed and logged in (`codex login`) | Your ChatGPT plan. If Codex uses an API key instead, it asks first |
+| The agent's own image tool | Codex isn't available and your agent can generate images | Your agent's plan |
+| OpenAI or Gemini API | You choose it, or nothing above is available and you agree to the cost | Paid per image, with your key |
+
+To use an API, set `OPENAI_API_KEY` or `GEMINI_API_KEY` in your environment and tell the agent which one you want. To make it the default, also set `SCENIC_SLIDES_IMAGE_PROVIDER` to `openai` or `gemini`. Prompts and reference images are sent to whichever provider makes the images. To see what is ready, run this in the skill's folder:
+
+```bash
+python scripts/generate_image.py --list
+```
 
 ## Uninstall
 
@@ -96,13 +127,20 @@ codex plugin remove scenic-slides@scenic-slides
 codex plugin marketplace remove scenic-slides
 ```
 
+**Claude Code plugin**
+
+```text
+/plugin uninstall scenic-slides@scenic-slides
+/plugin marketplace remove scenic-slides
+```
+
 **`skills` CLI**
 
 ```bash
 npx skills remove scenic-slides -g -y
 ```
 
-Leave out `--agent codex` here. With it, the CLI reports success but leaves the skill folder in place.
+Leave out `--agent` here. With `--agent codex`, the CLI reports success but leaves the skill folder in place.
 
 **Manual install**
 
@@ -110,13 +148,13 @@ Leave out `--agent codex` here. With it, the CLI reports success but leaves the 
 rm -rf ~/.agents/skills/scenic-slides
 ```
 
-On Windows PowerShell, use `Remove-Item -Recurse -Force ~/.agents/skills/scenic-slides` instead.
+On Windows PowerShell, use `Remove-Item -Recurse -Force ~/.agents/skills/scenic-slides` instead. Use the folder you copied it to, if it was another one.
 
-Start a new Codex session afterwards.
+Start a new session afterwards.
 
 ## Usage
 
-Ask for a deck, or call the skill by name:
+Ask for a deck, or call the skill by name (`$scenic-slides` in Codex, `/scenic-slides` in most other agents):
 
 ```text
 $scenic-slides Make a 5-slide science lesson for 10–12 year olds on why the sea
@@ -149,13 +187,16 @@ skills/scenic-slides/
 ├── agents/openai.yaml           Codex display name and default prompt
 ├── references/
 │   ├── visual-recipes.md        composition table, prompt templates, typography, panels, rows and tables
+│   ├── image-generation.md      which image tool to use, and what to do when one lacks a feature
 │   └── quality-checks.md        pre-delivery checklist and test cases for the skill itself
 └── scripts/
+    ├── generate_image.py        one scene or icon through Codex (default), OpenAI or Gemini
+    ├── remove_key_background.py real alpha for tools without a transparent-background option
     ├── check_layout.py          read-only PPTX check: overflow, overlap, edges, contrast, panels, table style
     └── check_icon_alpha.py      read-only alpha-channel check for raster icons
 ```
 
-The two scripts never modify files. You can run them on any deck or icon:
+The two check scripts never modify files. You can run them on any deck or icon:
 
 ```bash
 python skills/scenic-slides/scripts/check_layout.py path/to/deck.pptx
@@ -164,7 +205,8 @@ python skills/scenic-slides/scripts/check_icon_alpha.py path/to/icon.png
 
 ## Limitations
 
-- Made and tested with Codex. Other agents that can read `SKILL.md` may load it, but the scenes and transparent icons need an image tool with a transparent-background option.
+- The example decks were made with Codex. Other agents follow the same rules, but how closely depends on the model, and complete decks from them haven't been compared yet.
+- The OpenAI and Gemini options were tested against simulated responses, not the live APIs.
 - Previews and fonts were checked in PowerPoint 16 on Windows. Keynote, Google Slides and LibreOffice were not tested. English decks default to Aptos, which viewers without Microsoft 365 will see as a substitute font.
 - A 5-slide deck took Codex 16–20 minutes and 11–16 image generations in the example runs.
 
