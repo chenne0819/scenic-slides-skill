@@ -79,7 +79,7 @@ with clean padding and crisp anti-aliased edges. Preserve intentional white fill
 inside the symbol; only the area around the symbol should be transparent.
 ```
 
-Use the image tool's transparent-background option when it has one (`transparent_background: true` in Codex, `--transparent` in `scripts/generate_image.py`); writing "transparent" in the prompt is not enough. For a tool without the option, follow the key-colour steps in [image-generation.md](image-generation.md). If the output still has a solid background, ask the generation tool for a local fix that removes only the background and keeps the shapes, lines, colours and interior whites. Don't apply a "delete every white pixel" rule that breaks documents, eyes or the inside of symbols.
+Use the image tool's transparent-background option when it has one (`transparent_background: true` in Codex, `--transparent` in this skill's `scripts/generate_image.py`); writing "transparent" in the prompt is not enough. For a tool without the option, follow the key-colour steps in [image-generation.md](image-generation.md). If the output still has a solid background, ask the generation tool for a local fix that removes only the background and keeps the shapes, lines, colours and interior whites. Don't apply a "delete every white pixel" rule that breaks documents, eyes or the inside of symbols.
 
 Prefer one asset per icon. If the source is an icon sheet, split it into standalone, truly transparent files before inserting them one by one; never treat a whole icon sheet as an editable flowchart.
 
@@ -129,10 +129,11 @@ Where a slide lists items that each carry a sentence (options, steps, risks), ev
 | Content | Layout |
 | --- | --- |
 | 2–5 items, each a name plus a sentence or two (risks and mitigations, options and trade-offs, partners and commitments, decisions and owners) | Rows, not a table: icon, coloured heading, detail beneath, and any owner, date or status as a small muted label |
-| Values compared across and down: three or more columns of short values, numbers, a schedule, a yes/no comparison, or more than five rows | A native table, styled lightly |
+| Values compared across and down: three or more columns of short values, numbers, a schedule, or a yes/no comparison | A native table, styled lightly, however many rows it has |
+| Six or more items that each carry a sentence | Still rows: merge related items or split them over two slides. The number of items alone doesn't make them a table |
 | Code inputs and outputs, or "avoid / use instead" pairs | A small native table, styled lightly |
 
 - Rows have no header row: the slide title already says what the items are, so labels like "Risk | Mitigation and owner" repeat it. Put the main detail first and the owner, date or status after it in a smaller, muted style (for example "Owner: store operations"), not as a second line in the same weight.
-- Rows follow the reading-panel rules: bare on a calm area, or a matching band behind every row with shared left and right edges.
+- Rows follow the reading-panel rules: bare on a calm area, a matching band behind every row with shared left and right edges, or one panel behind the whole group when the rows are tightly spaced.
 - Style a native table lightly. Start from the "No Style, No Grid" table style (`{2D5ABB26-0587-4C30-8999-92F81FD0307C}`) rather than python-pptx's or PowerPoint's default, and turn off banded rows. Set the header in small bold text in a muted or semantic colour over one thin rule, separate rows with thin horizontal rules only (no vertical lines or full grid), right-align numbers, keep about 0.1–0.15 in of cell padding, and add no card around the table unless the background is busy (then one panel, as for any group).
 - If risks or options must stay in a table, each row still gets its icon in the first column.

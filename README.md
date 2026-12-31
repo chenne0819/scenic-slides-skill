@@ -100,6 +100,17 @@ cp -r scenic-slides-skill/skills/scenic-slides ~/.agents/skills/
 
 Start a new session afterwards so the skill is loaded. To check, look for `scenic-slides` after typing `/` (`$` in Codex; `/skills list` in Gemini CLI).
 
+## Update
+
+Use the method that matches how you installed it, then start a new session.
+
+| Installed with | Update |
+|----------------|--------|
+| `skills` CLI | Run the same `npx skills add` command again |
+| Codex plugin | `codex plugin marketplace upgrade scenic-slides`, then `codex plugin add scenic-slides@scenic-slides` |
+| Claude Code plugin | `claude plugin marketplace update scenic-slides`, then `claude plugin update scenic-slides@scenic-slides` |
+| Manually | `git pull` in the cloned folder, then copy the skill folder again |
+
 ## Image providers
 
 The skill picks the first of these that is available:
@@ -140,7 +151,7 @@ codex plugin marketplace remove scenic-slides
 npx skills remove scenic-slides -g -y
 ```
 
-Leave out `--agent` here. With `--agent codex`, the CLI reports success but leaves the skill folder in place.
+Leave out `-g` if you installed it for one project only, and run it in that project. Leave out `--agent` here. With `--agent codex`, the CLI reports success but leaves the skill folder in place.
 
 **Manual install**
 
@@ -154,7 +165,7 @@ Start a new session afterwards.
 
 ## Usage
 
-Ask for a deck, or call the skill by name (`$scenic-slides` in Codex, `/scenic-slides` in most other agents):
+Ask for a deck, or call the skill by name (`$scenic-slides` in Codex, `/scenic-slides:scenic-slides` for the Claude Code plugin, `/scenic-slides` in most other agents):
 
 ```text
 $scenic-slides Make a 5-slide science lesson for 10–12 year olds on why the sea
