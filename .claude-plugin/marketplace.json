@@ -1,0 +1,15 @@
+{
+  "name": "scenic-slides",
+  "description": "Editable PowerPoint decks with a generated scene on every slide",
+  "owner": {
+    "name": "chenne0819"
+  },
+  "plugins": [
+    {
+      "name": "scenic-slides",
+      "source": "./",
+      "description": "Create or refine polished, editable PowerPoint decks with full-slide contextual backgrounds, transparent 2D icons and clear visual storytelling.",
+      "category": "productivity"
+    }
+  ]
+}

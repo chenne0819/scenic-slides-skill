@@ -79,7 +79,7 @@ with clean padding and crisp anti-aliased edges. Preserve intentional white fill
 inside the symbol; only the area around the symbol should be transparent.
 ```
 
-Use the image tool's `transparent_background: true` when it is available; writing "transparent" in the prompt is not enough. If the output still has a solid background, ask the generation tool for a local fix that removes only the background and keeps the shapes, lines, colours and interior whites. Don't apply a "delete every white pixel" rule that breaks documents, eyes or the inside of symbols.
+Use the image tool's transparent-background option when it has one (`transparent_background: true` in Codex, `--transparent` in `scripts/generate_image.py`); writing "transparent" in the prompt is not enough. For a tool without the option, follow the key-colour steps in [image-generation.md](image-generation.md). If the output still has a solid background, ask the generation tool for a local fix that removes only the background and keeps the shapes, lines, colours and interior whites. Don't apply a "delete every white pixel" rule that breaks documents, eyes or the inside of symbols.
 
 Prefer one asset per icon. If the source is an icon sheet, split it into standalone, truly transparent files before inserting them one by one; never treat a whole icon sheet as an editable flowchart.
 

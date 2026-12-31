@@ -1,0 +1,13 @@
+{
+  "name": "scenic-slides",
+  "version": "1.0.0",
+  "description": "Create or refine polished, editable PowerPoint decks with full-slide contextual backgrounds, transparent 2D icons and clear visual storytelling.",
+  "author": {
+    "name": "chenne0819",
+    "url": "https://github.com/chenne0819"
+  },
+  "homepage": "https://github.com/chenne0819/scenic-slides-skill",
+  "repository": "https://github.com/chenne0819/scenic-slides-skill",
+  "license": "MIT",
+  "keywords": ["skills", "presentations", "powerpoint", "pptx", "slides", "illustration", "icons"]
+}
